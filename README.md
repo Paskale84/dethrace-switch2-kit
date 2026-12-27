@@ -3,7 +3,7 @@
 Patches and scripts to build [Dethrace](https://github.com/dethrace-labs/dethrace) (Carmageddon)
 as Switch 2 homebrew for kaiHEN.
 
-**Status:** it compiles; it has not yet been confirmed working on a console.
+**Status:** built, tested and working on real hardware.
 
 This repository **contains no game, game data or binaries**: you need the files from your own original copy.
 
@@ -51,7 +51,7 @@ Use at your own risk, with no warranty. Not affiliated with Nintendo or the game
 - [ouncebrew](https://github.com/ouncebrew): kaiHEN, libounce, ounce-devkit, OunceVK
 - [devkitPro](https://devkitpro.org) and [switchbrew](https://github.com/switchbrew/libnx): devkitA64 and libnx
 - [SDL](https://libsdl.org), [miniaudio](https://miniaud.io) and [Mesa](https://mesa3d.org)
-- **Claude** (Anthropic): wrote the Switch 2 adaptation and the scripts; building was done by the repository author
+- **Claude** (Anthropic): wrote the Switch 2 adaptation and the scripts; building and console testing were done by the repository author
 
 ## License
 
