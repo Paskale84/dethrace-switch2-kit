@@ -1,0 +1,419 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 8cc5822..cee8878 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -109,7 +109,19 @@ if(DETHRACE_PLATFORM_SDL1)
+     math(EXPR count_sdl_platforms "${count_sdl_platforms} + 1")
+ endif()
+ 
+-if(DETHRACE_PLATFORM_SDL2)
++if(NINTENDO_SWITCH2 OR DETHRACE_SWITCH)
++    # Switch: ARM's plain char is unsigned, the game expects signed
++    add_compile_options(-fsigned-char -fno-strict-aliasing -ffp-contract=off
++        -Wno-error=incompatible-pointer-types -Wno-error=int-conversion)
++    find_package(PkgConfig REQUIRED)
++    pkg_check_modules(SW_SDL REQUIRED sdl2)
++    add_library(SDL2::SDL2 INTERFACE IMPORTED)
++    target_include_directories(SDL2::SDL2 INTERFACE ${SW_SDL_STATIC_INCLUDE_DIRS})
++    target_link_directories(SDL2::SDL2 INTERFACE ${SW_SDL_STATIC_LIBRARY_DIRS})
++    target_link_libraries(SDL2::SDL2 INTERFACE ${SW_SDL_STATIC_LDFLAGS} m)
++    list(APPEND DETHRACE_PLATFORMS SDL2)
++    math(EXPR count_sdl_platforms "${count_sdl_platforms} + 1")
++elseif(DETHRACE_PLATFORM_SDL2)
+     find_package(SDL2 CONFIG)
+ 
+     if(NOT SDL2_FOUND)
+@@ -167,3 +179,8 @@ endif()
+ if(DETHRACE_INSTALL)
+     include(InstallConfig)
+ endif()
++
++if(NINTENDO_SWITCH2)
++    nx_generate_nacp(dethrace.nacp NAME "Dethrace" AUTHOR "dethrace-labs" VERSION "0.0.1")
++    nx_create_nro(dethrace NACP dethrace.nacp)
++endif()
+diff --git a/src/DETHRACE/common/input.c b/src/DETHRACE/common/input.c
+index 31f0ba3..b439fd7 100644
+--- a/src/DETHRACE/common/input.c
++++ b/src/DETHRACE/common/input.c
+@@ -324,6 +324,10 @@ int OldKeyIsDown(int pKey_index) {
+ }
+ 
+ // IDA: int __usercall KeyIsDown@<EAX>(int pKey_index@<EAX>)
++#ifdef __SWITCH__
++extern int Harness_PadAction(int action);
++#endif
++
+ // FUNCTION: CARM95 0x00472293
+ int KeyIsDown(int pKey_index) {
+     int i;
+@@ -339,6 +343,11 @@ int KeyIsDown(int pKey_index) {
+         }
+         return 0;
+     } else {
++#ifdef __SWITCH__
++        if (Harness_PadAction(pKey_index)) {
++            return 1;
++        }
++#endif
+         return gKey_array[gKey_mapping[pKey_index]];
+     }
+ }
+diff --git a/src/DETHRACE/main.c b/src/DETHRACE/main.c
+index d3b4b20..df43f4d 100644
+--- a/src/DETHRACE/main.c
++++ b/src/DETHRACE/main.c
+@@ -1,4 +1,5 @@
+ 
++#include <stdio.h>
+ #include <stdlib.h>
+ 
+ #ifdef _WIN32
+@@ -53,6 +54,15 @@ int main(int argc, char* argv[]) {
+ #endif
+ #endif
+ 
++#ifdef __SWITCH__
++    // no console: messages go to a log on the SD card
++    if (freopen("sdmc:/switch/dethrace/dethrace.log", "w", stdout)) {
++        freopen("sdmc:/switch/dethrace/dethrace.log", "a", stderr);
++    }
++    setvbuf(stdout, NULL, _IONBF, 0);
++    setvbuf(stderr, NULL, _IONBF, 0);
++#endif
++
+     result = Harness_Init(&argc, argv);
+     if (result != 0) {
+         return result;
+diff --git a/src/harness/CMakeLists.txt b/src/harness/CMakeLists.txt
+index 47a9a1a..c4c6735 100644
+--- a/src/harness/CMakeLists.txt
++++ b/src/harness/CMakeLists.txt
+@@ -64,6 +64,8 @@ endif()
+ if(MSVC_42_FOR_RECCMP)
+     # we don't currently care about running it, just get it compiled!
+     target_sources(harness PRIVATE os/null.c)
++elseif(NINTENDO_SWITCH OR DETHRACE_SWITCH)
++    target_sources(harness PRIVATE os/switch.c)
+ elseif(WIN32)
+     target_sources(harness PRIVATE os/windows.c)
+     target_link_libraries(harness PRIVATE dbghelp ws2_32 iphlpapi)
+diff --git a/src/harness/audio/miniaudio.c b/src/harness/audio/miniaudio.c
+index 777eb2a..81e79be 100644
+--- a/src/harness/audio/miniaudio.c
++++ b/src/harness/audio/miniaudio.c
+@@ -1,6 +1,12 @@
+ // Disable miniaudio's 'null' device fallback. A proper device must be found to enable playback
+ #define MA_NO_NULL
+ 
++#ifdef __SWITCH__
++// miniaudio has no Switch device: it only mixes, SDL plays
++#define MA_NO_DEVICE_IO
++#include <SDL.h>
++#endif
++
+ #include "harness/audio.h"
+ #include "harness/config.h"
+ #include "harness/os.h"
+@@ -48,17 +54,46 @@ ma_sound cda_sound;
+ int cda_sound_initialized;
+ int ma_engine_initialized;
+ 
++#ifdef __SWITCH__
++static SDL_AudioDeviceID switch_audio;
++
++static void switch_mix(void* user, Uint8* out, int bytes) {
++    (void)user;
++    ma_engine_read_pcm_frames(&engine, out, bytes / (2 * sizeof(float)), NULL);
++}
++#endif
++
+ tAudioBackend_error_code AudioBackend_Init(void) {
+     ma_result result;
+     ma_engine_config config;
+ 
+     config = ma_engine_config_init();
++#ifdef __SWITCH__
++    config.noDevice = MA_TRUE;
++    config.channels = 2;
++    config.sampleRate = 48000;
++#endif
+     result = ma_engine_init(&config, &engine);
+     if (result != MA_SUCCESS) {
+         printf("Failed to initialize audio engine.");
+         return eAB_error;
+     }
++#ifdef __SWITCH__
++    SDL_AudioSpec want = { 0 };
++    want.freq = 48000;
++    want.format = AUDIO_F32SYS;
++    want.channels = 2;
++    want.samples = 1024;
++    want.callback = switch_mix;
++    if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0 || (switch_audio = SDL_OpenAudioDevice(NULL, 0, &want, NULL, 0)) == 0) {
++        printf("Failed to open the audio device: %s\n", SDL_GetError());
++        ma_engine_uninit(&engine);
++        return eAB_error;
++    }
++    SDL_PauseAudioDevice(switch_audio, 0);
++#else
+     LOG_INFO2("Playback device: '%s'", engine.pDevice->playback.name);
++#endif
+     ma_engine_set_volume(&engine, harness_game_config.volume_multiplier);
+     ma_engine_initialized = 1;
+ 
+@@ -74,6 +109,12 @@ tAudioBackend_error_code AudioBackend_InitCDA(void) {
+ }
+ 
+ void AudioBackend_UnInit(void) {
++#ifdef __SWITCH__
++    if (switch_audio) {
++        SDL_CloseAudioDevice(switch_audio);
++        switch_audio = 0;
++    }
++#endif
+     ma_engine_uninit(&engine);
+     ma_engine_initialized = 0;
+ }
+diff --git a/src/harness/os/switch.c b/src/harness/os/switch.c
+new file mode 100644
+index 0000000..046c86d
+--- /dev/null
++++ b/src/harness/os/switch.c
+@@ -0,0 +1,124 @@
++// Nintendo Switch / Switch 2 homebrew (libnx / libounce).  No signals, no
++// console, no terminal: everything lives in one folder of the SD card.
++#include "harness/os.h"
++#include "harness/config.h"
++#include <dirent.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++#include <sys/socket.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#define GAME_DIR "sdmc:/switch/dethrace"
++
++static char name_buf[4096];
++static DIR* directory_iterator;
++
++void OS_InstallSignalHandler(char* program_name) {
++    (void)program_name;
++}
++
++void OS_RemoveSignalHandler(void) {
++}
++
++char* OS_GetFirstFileInDirectory(char* path) {
++    directory_iterator = opendir(path);
++    if (directory_iterator == NULL) {
++        return NULL;
++    }
++    return OS_GetNextFileInDirectory();
++}
++
++char* OS_GetNextFileInDirectory(void) {
++    struct dirent* entry;
++
++    if (directory_iterator == NULL) {
++        return NULL;
++    }
++    while ((entry = readdir(directory_iterator)) != NULL) {
++        if (strcmp(entry->d_name, ".") != 0 && strcmp(entry->d_name, "..") != 0 && entry->d_type != DT_DIR) {
++            return entry->d_name;
++        }
++    }
++    closedir(directory_iterator);
++    directory_iterator = NULL;
++    return NULL;
++}
++
++// the SD card's file system does not care about letter case
++FILE* OS_fopen(const char* pathname, const char* mode) {
++    FILE* f = fopen(pathname, mode);
++    if (f == NULL && harness_game_config.verbose) {
++        fprintf(stderr, "Failed to open \"%s\" (%s)\n", pathname, strerror(errno));
++    }
++    return f;
++}
++
++size_t OS_ConsoleReadPassword(char* pBuffer, size_t pBufferLen) {
++    if (pBufferLen > 0) {
++        pBuffer[0] = '\0';
++    }
++    return 0;
++}
++
++char* OS_Dirname(const char* path) {
++    snprintf(name_buf, sizeof(name_buf), "%s", path);
++    char* s = strrchr(name_buf, '/');
++    if (s == NULL) {
++        strcpy(name_buf, ".");
++    } else if (s == name_buf) {
++        s[1] = '\0';
++    } else {
++        *s = '\0';
++    }
++    return name_buf;
++}
++
++char* OS_Basename(const char* path) {
++    const char* s = strrchr(path, '/');
++    snprintf(name_buf, sizeof(name_buf), "%s", s ? s + 1 : path);
++    return name_buf;
++}
++
++char* OS_GetWorkingDirectory(char* argv0) {
++    (void)argv0;
++    strcpy(name_buf, GAME_DIR);
++    return name_buf;
++}
++
++int OS_GetPrefPath(char* dest, char* app) {
++    (void)app;
++    mkdir("sdmc:/switch", 0755);
++    mkdir(GAME_DIR, 0755);
++    strcpy(dest, GAME_DIR "/");
++    return 0;
++}
++
++int OS_GetAdapterAddress(char* name, void* pSockaddr_in) {
++    (void)name;
++    (void)pSockaddr_in;
++    return 0;
++}
++
++int OS_InitSockets(void) {
++    return -1; // no network game in this build
++}
++
++int OS_GetLastSocketError(void) {
++    return errno;
++}
++
++void OS_CleanupSockets(void) {
++}
++
++int OS_SetSocketNonBlocking(int socket) {
++    int flags = fcntl(socket, F_GETFL);
++    return fcntl(socket, F_SETFL, flags | O_NONBLOCK);
++}
++
++int OS_CloseSocket(int socket) {
++    return close(socket);
++}
+diff --git a/src/harness/platforms/sdl2.c b/src/harness/platforms/sdl2.c
+index c8fe416..8a47d66 100644
+--- a/src/harness/platforms/sdl2.c
++++ b/src/harness/platforms/sdl2.c
+@@ -126,6 +126,72 @@ static int is_only_key_modifier(int modifier_flags, int flag_check) {
+     return (modifier_flags & flag_check) && (modifier_flags & (KMOD_CTRL | KMOD_SHIFT | KMOD_ALT | KMOD_GUI)) == (modifier_flags & flag_check);
+ }
+ 
++#ifdef __SWITCH__
++/*
++ * THE CONTROLLER.  Driving goes straight to the game's actions (Harness_PadAction,
++ * asked by KeyIsDown, whatever KEYMAP says); the menus get keys.
++ */
++static SDL_GameController* pad;
++static br_uint_32 pad_keys[8];
++
++static int pad_button(SDL_GameControllerButton b) {
++    return pad != NULL && SDL_GameControllerGetButton(pad, b);
++}
++
++static int pad_axis(SDL_GameControllerAxis a) {
++    return pad != NULL ? SDL_GameControllerGetAxis(pad, a) : 0;
++}
++
++int Harness_PadAction(int action) {
++    switch (action) {
++    case 46: return pad_axis(SDL_CONTROLLER_AXIS_LEFTX) < -10000;           // left
++    case 47: return pad_axis(SDL_CONTROLLER_AXIS_LEFTX) > 10000;            // right
++    case 48: return pad_axis(SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 8000;      // accelerate: ZR
++    case 49: return pad_axis(SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 8000;       // brake / reverse: ZL
++    case 53: return pad_button(SDL_CONTROLLER_BUTTON_B);                    // handbrake
++    case 59: return pad_button(SDL_CONTROLLER_BUTTON_Y);                    // recover
++    case 56: return pad_button(SDL_CONTROLLER_BUTTON_X);                    // map
++    case 45: return pad_button(SDL_CONTROLLER_BUTTON_LEFTSHOULDER);         // view
++    case 35: return pad_button(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER);        // driver's face
++    case 44: return pad_button(SDL_CONTROLLER_BUTTON_BACK);                 // repair: -
++    default: return 0;
++    }
++}
++
++static void pad_update(void) {
++    static const struct { SDL_GameControllerButton button; SDL_Scancode key; } menu[] = {
++        { SDL_CONTROLLER_BUTTON_DPAD_UP, SDL_SCANCODE_UP },
++        { SDL_CONTROLLER_BUTTON_DPAD_DOWN, SDL_SCANCODE_DOWN },
++        { SDL_CONTROLLER_BUTTON_DPAD_LEFT, SDL_SCANCODE_LEFT },
++        { SDL_CONTROLLER_BUTTON_DPAD_RIGHT, SDL_SCANCODE_RIGHT },
++        { SDL_CONTROLLER_BUTTON_A, SDL_SCANCODE_RETURN },
++        { SDL_CONTROLLER_BUTTON_START, SDL_SCANCODE_ESCAPE },
++    };
++    br_uint_32 now[8] = { 0 };
++
++    if (pad == NULL) {
++        SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER);
++        for (int i = 0; i < SDL_NumJoysticks() && pad == NULL; i++) {
++            if (SDL_IsGameController(i)) {
++                pad = SDL_GameControllerOpen(i);
++            }
++        }
++    }
++    for (int i = 0; i < (int)SDL_arraysize(menu); i++) {
++        int code = sdl_scancode_map[menu[i].key];
++        if (code != 0 && pad_button(menu[i].button)) {
++            now[code >> 5] |= 1u << (code & 0x1F);
++        }
++    }
++    if (memcmp(now, pad_keys, sizeof(now)) != 0) {
++        memcpy(pad_keys, now, sizeof(now));
++        if (gKeyHandler_func != NULL) {
++            gKeyHandler_func();
++        }
++    }
++}
++#endif
++
+ static void SDL2_Harness_ProcessWindowMessages(void) {
+     SDL_Event event;
+ 
+@@ -174,6 +240,9 @@ static void SDL2_Harness_ProcessWindowMessages(void) {
+             QuitGame();
+         }
+     }
++#ifdef __SWITCH__
++    pad_update();
++#endif
+ }
+ 
+ static void SDL2_Harness_SetKeyHandler(void (*handler_func)(void)) {
+@@ -182,6 +251,11 @@ static void SDL2_Harness_SetKeyHandler(void (*handler_func)(void)) {
+ 
+ static void SDL2_Harness_GetKeyboardState(br_uint_32* buffer) {
+     memcpy(buffer, key_state, sizeof(key_state));
++#ifdef __SWITCH__
++    for (int i = 0; i < 8; i++) {
++        buffer[i] |= pad_keys[i];
++    }
++#endif
+ }
+ 
+ static int SDL2_Harness_GetMouseButtons(int* pButton1, int* pButton2) {
+@@ -261,6 +335,12 @@ static void SDL2_Harness_CreateWindow(const char* title, int width, int height,
+         LOG_PANIC2("SDL_INIT_VIDEO error: %s", SDL2_GetError());
+     }
+ 
++#ifdef __SWITCH__
++    window_width = 1920;
++    window_height = 1080;
++    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
++#endif
++
+     extra_window_flags = SDL_WINDOW_RESIZABLE;
+     if (harness_game_config.start_full_screen) {
+         extra_window_flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
