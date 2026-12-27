@@ -12,6 +12,8 @@ The only source change is `audio-fix.patch`, in `src/harness/audio/miniaudio.c`.
 - **Loud peaks wrapping around:** the volume is lowered to 80% and samples are clamped before the 16-bit
   conversion.
 
+The same change has been proposed to the original port as [pull request #3](https://github.com/alexart878/dethrace-switch/pull/3).
+
 **Status:** tested on real hardware: the game runs and the audio is clean.
 
 This repository **contains no game, game data or binaries**: you need the files from your own original copy.

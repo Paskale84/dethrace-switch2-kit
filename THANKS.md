@@ -15,3 +15,5 @@ The change is in `audio-fix.patch`:
   conversion.
 
 Claude (Anthropic's AI) helped find the problem and write the fix. The result was tested on console: the audio is clean.
+
+The same change has been proposed to the original port as [pull request #3](https://github.com/alexart878/dethrace-switch/pull/3).
